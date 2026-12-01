@@ -20,7 +20,7 @@ When signals overlap, classify by the user's requested action in this order: `DE
 - A vague period such as `明天晚上` requires an exact clock. For an unqualified 1-12 clock, future dates use 1-6 as PM and 7-11 as AM; today uses the next occurrence. If every occurrence today has passed, ask for another time. Explicit forms such as `02:45`, `09:00`, `13點`, and `14:30` retain their 24-hour value.
 - Chinese minutes are supported (`半`, `十五`, `四十五`, `十`, `五分`, and `零五分`). A range inherits the stated period across an unstated endpoint: `下午三點到三點十五` is `15:00` to `15:15`, and `兩點到晚上十點半` is `14:00` to `22:30`.
 - Do not synthesize `end_time`. Fill it only when the user states a time range.
-- An end time earlier than the start represents an overnight event only when the wording really crosses midnight, such as `晚上十一點到凌晨一點`.
+- `今晚11點` means `23:00`. When the resolved end time is earlier than the start time, the draft includes the following calendar day as `end_date` unless an end date was already specified (e.g. `今晚11點到凌晨1點值班`).
 - Merge follow-ups into `draft_event`; fields not mentioned in the new message remain unchanged.
 - Never copy `current_location` into an event draft. Preserve any user-stated place even when its city is unknown; if the user states no place, return null location fields.
 - Location is optional for every event and is never included in `missing_fields`. A confirmation card may display `未指定地點`.
@@ -50,6 +50,7 @@ When signals overlap, classify by the user's requested action in this order: `DE
 - General-chat generation uses only `recent_turns` and `context` explicitly supplied by the client. It does not use server-side chat history to revive drafts or infer the user's current activity. Non-greeting replies do not force a self-introduction, are limited to three sentences, and are checked for false completion claims before delivery.
 - `/api/chat` and event mutation endpoints require `Authorization: Bearer <Supabase access_token>`. Authentication uses the JWT `sub` claim only; anonymous Supabase users are supported and `email` is not required or used as an assistant name. LINE uses `/api/chat/internal` with `X-Internal-Key`; authenticated user identity is never trusted from the request body.
 - Event APIs return only rows persisted in the Supabase `events` table. A database failure returns an error and never creates or returns a process-local `local-*` event.
+- `GET /api/events` includes `series_id` (UUID string or null) and `series_rule` (string or null). Event PATCH/PUT leaves both fields unchanged. Series creation is handled by the App and LINE via the database function.
 
 Structured text generation uses `GEMINI_TEXT_MODEL` (default `gemini-3.5-flash`). General chat uses `GEMINI_CHAT_MODEL` (default `gemini-3.5-flash-lite`) and falls back to the text model. A transient 429/5xx or request timeout retries once. Gemini `usageMetadata` input/output/thinking/total token counts and the selected model are recorded in response timing, chat-log response payloads, and service logs.
 

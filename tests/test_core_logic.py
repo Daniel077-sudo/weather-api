@@ -5,7 +5,7 @@ import hmac
 import json
 import time
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes
@@ -100,6 +100,28 @@ class CoreLogicTests(unittest.TestCase):
             "end_time": "2026-09-24T16:00:00+08:00",
         })
         self.assertEqual(event["description"], "攜帶簡報")
+
+    def test_event_list_returns_series_fields_for_recurring_and_standalone_events(self):
+        series_id = "f0bda093-41c6-43b9-b88a-d5966cf17f77"
+        db = Mock()
+        query = db.table.return_value
+        query.select.return_value = query.order.return_value = query.limit.return_value = query.eq.return_value = query
+        query.execute.return_value.data = [
+            {"id": 1, "title": "練球", "series_id": series_id, "series_rule": "WEEKLY;I=1;D=3"},
+            {"id": 2, "title": "開會"},
+        ]
+        context = auth.AuthContext(user_id="jwt-user", authenticated=True)
+        with patch.object(main, "supabase", db):
+            with self.assertRaises(StopIteration) as completed:
+                main.get_events(None, None, None, 100, context).send(None)
+
+        result = completed.exception.value
+        self.assertEqual(result["status"], "success")
+        recurring, standalone = result["data"]
+        self.assertEqual(recurring["series_id"], series_id)
+        self.assertEqual(recurring["series_rule"], "WEEKLY;I=1;D=3")
+        self.assertIsNone(standalone["series_id"])
+        self.assertIsNone(standalone["series_rule"])
 
     def test_create_event_compatibility_fallback_keeps_description(self):
         inserted = []
@@ -1445,6 +1467,7 @@ class CoreLogicTests(unittest.TestCase):
             main.call_gemini_json_cached = original_ai
 
     def test_update_event_writes_user_fields_before_background_risk_refresh(self):
+        series_id = "f0bda093-41c6-43b9-b88a-d5966cf17f77"
         stored_event = {
             "id": "215",
             "user_id": "jwt-user",
@@ -1456,6 +1479,8 @@ class CoreLogicTests(unittest.TestCase):
             "location": "臺北市大安區",
             "has_weather_risk": False,
             "ai_suggestion": "",
+            "series_id": series_id,
+            "series_rule": "WEEKLY;I=1;D=3",
         }
         attempted_updates = []
 
@@ -1497,17 +1522,23 @@ class CoreLogicTests(unittest.TestCase):
         try:
             main.supabase = FakeSupabase()
             background_tasks = main.BackgroundTasks()
-            response = asyncio.run(
-                main.update_event_by_id(
-                    "215",
-                    main.EventUpdate(title="新標題", city="高雄市", district="鹽埕區", location="高雄市鹽埕區"),
-                    auth.AuthContext(user_id="jwt-user", authenticated=True),
-                    background_tasks,
-                )
+            request = main.EventUpdate.model_validate({
+                "title": "新標題", "city": "高雄市", "district": "鹽埕區", "location": "高雄市鹽埕區",
+                "series_id": None, "series_rule": "",
+            })
+            call = main.patch_event(
+                "215", request, background_tasks, auth.AuthContext(user_id="jwt-user", authenticated=True),
             )
+            with self.assertRaises(StopIteration) as completed:
+                call.send(None)
+            response = completed.exception.value
             self.assertEqual(response["status"], "success")
             self.assertEqual(len(attempted_updates), 1)
             self.assertNotIn("risk_level", attempted_updates[0])
+            for key, value in {"series_id": series_id, "series_rule": "WEEKLY;I=1;D=3"}.items():
+                self.assertNotIn(key, attempted_updates[0])
+                self.assertEqual(stored_event[key], value)
+                self.assertEqual(response["data"][key], value)
             self.assertEqual(stored_event["title"], "新標題")
             self.assertEqual(stored_event["city"], "高雄市")
             self.assertEqual(stored_event["district"], "鹽埕區")

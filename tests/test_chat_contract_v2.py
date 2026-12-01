@@ -897,6 +897,29 @@ class ChatContractV2Tests(unittest.TestCase):
         self.assertEqual(conditional["intent"], "EVENT_WEATHER")
         self.assertEqual(conditional["entities"]["activity"], "爬山")
 
+    def test_tonight_clock_and_overnight_end_date(self):
+        for message, start, end, end_date in [
+            ("今晚11點值班", "23:00", None, None),
+            ("今晚11點到凌晨1點值班", "23:00", "01:00", "2027-01-01"),
+            ("今晚9點到11點值班", "21:00", "23:00", None),
+        ]:
+            with self.subTest(message=message):
+                result = build_chat_v2_response({"message": message, "client_now": "2026-12-31T18:00:00+08:00"})
+                draft = result["draft_event"]
+                self.assertEqual(draft["date"], "2026-12-31")
+                self.assertEqual(draft["start_time"], start)
+                self.assertEqual(draft["end_time"], end)
+                self.assertEqual(draft.get("end_date"), end_date)
+                self.assertFalse(result["time_guessed"])
+
+        follow_up = build_chat_v2_response({
+            "message": "今晚11點",
+            "client_now": "2026-12-31T18:00:00+08:00",
+            "draft_event": {"title": "值班", "date": "2026-12-31"},
+        })
+        self.assertEqual(follow_up["draft_event"]["start_time"], "23:00")
+        self.assertEqual(follow_up["draft_event"]["title"], "值班")
+
     def test_mutation_target_filter_selects_only_editable_matching_event(self):
         events = [
             {"id": 501, "title": "開會", "start_time": "2026-11-24T15:00:00+08:00", "chat_editable": True},

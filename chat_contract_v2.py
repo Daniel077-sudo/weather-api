@@ -1229,6 +1229,11 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
                 draft["end_date"] = unique_dates[-1]
             else:
                 draft["dates"] = unique_dates
+        if not all_day and draft_date and start_time and end_time and end_time < start_time and "end_date" not in draft:
+            try:
+                draft["end_date"] = (datetime.strptime(str(draft_date), "%Y-%m-%d").date() + timedelta(days=1)).isoformat()
+            except (ValueError, OverflowError):
+                pass  # Leave an invalid date for the response validator.
         draft["location_optional"] = True
         draft["location_requires_city"] = False
         missing = [key for key in ["title", "date"] if not draft.get(key)]

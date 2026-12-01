@@ -62,6 +62,8 @@ def normalize_event(event: dict) -> dict:
         "weather_alert_status": event.get("weather_alert_status") or "",
         "external_source": event.get("external_source") or "",
         "external_event_id": event.get("external_event_id") or "",
+        "series_id": event.get("series_id"),
+        "series_rule": event.get("series_rule"),
         "last_synced_at": event.get("last_synced_at"),
     }
 
