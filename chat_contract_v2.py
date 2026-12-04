@@ -63,6 +63,16 @@ VALID_INTENTS = {
 }
 VALID_MISSING_FIELDS = {"title", "date", "start_time", "city", "district", "target"}
 AMBIGUOUS_DRAFT_TIMES: Dict[str, List[str]] = {}
+EVENT_TAG_SUFFIX = re.compile(
+    r"(?:[，,；;、]\s*)?標籤\s*(?:是|為|[:：])\s*"
+    r"(?:「[^」]+」|『[^』]+』|\"[^\"]+\"|[^，,；;。！？!?「」『』【】\"]+)"
+    r"[。！!]*$"
+)
+DISTRICT_CITIES: Dict[str, set[str]] = {}
+for _city, _districts in TAIWAN_LOCATIONS.items():
+    for _district in _districts:
+        DISTRICT_CITIES.setdefault(_district, set()).add(_city)
+DISTRICT_NAMES = re.compile("|".join(sorted(DISTRICT_CITIES, key=len, reverse=True)))
 
 
 def _text(value: Any) -> str:
@@ -529,6 +539,22 @@ def extract_location_entities(message: str, preferred_city: Optional[str] = None
     return _location(_text(message), preferred_city)
 
 
+def _draft_location_admin(place: str) -> Tuple[Optional[str], Optional[str]]:
+    normalized = _text(place).replace("台", "臺")
+    districts = set(DISTRICT_NAMES.findall(normalized))
+    cities = {city for city in TAIWAN_LOCATIONS if city in normalized}
+    if not cities:
+        cities = {city for city in TAIWAN_LOCATIONS if city[:-1] in normalized}
+        if len(cities) != 1 and len(districts) == 1:
+            district_cities = DISTRICT_CITIES[next(iter(districts))]
+            cities = cities & district_cities if cities else district_cities
+    if len(cities) != 1:
+        return None, None
+    city = next(iter(cities))
+    matches = districts.intersection(TAIWAN_LOCATIONS[city])
+    return city, next(iter(matches)) if len(matches) == 1 else None
+
+
 def _explicit_location_name(message: str) -> Optional[str]:
     return _location_phrase(message) if re.search(r"地點|位於|改在|[@＠]", message) else None
 
@@ -750,6 +776,7 @@ def _infer_intent(message: str, intent_hint: Optional[str], now: datetime, has_d
     if has_draft and not _is_question(message) and (
         _time_mentions(message)
         or draft_location.get("city")
+        or message.replace("台", "臺") in DISTRICT_CITIES
         or _location_phrase(message)
         or message.strip() in TIME_PERIODS
         or (draft_dates and _is_draft_followup(message, now))
@@ -841,6 +868,14 @@ def _draft_title(message: str) -> Optional[str]:
     text = re.sub(r"\btomorrow\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\d{1,2}\s*(?:/|月)\s*\d{1,2}\s*(?:日|號|号)?", " ", text)
     text = re.sub(r"(?<!\d)\d{1,2}\s*(?:日|號|号)", " ", text)
+    report_preface = False
+    if re.match(r"^[\s，,：:]*報告", text):
+        times = _time_mentions(text)
+        if times:
+            (start, end), _ = times[0]
+            if re.fullmatch(r"[\s，,：:]*報告[\s，,：:]*", text[:start]) and text[end:].strip(" ，,。！？!?"):
+                report_preface = True
+                text = f"報告 {text[end:]}"
     text = re.sub(
         r"(?:從\s*)?(?:(?:早上|上午|中午|下午|晚上|凌晨|傍晚|半夜|深夜)\s*)?(?:十一|十二|十|[一二兩三四五六七八九]|\d{1,2})\s*(?:點|時)?\s*(?:半|[零〇一二兩三四五六七八九十]{1,3}|\d{1,2})?\s*(?:分)?\s*(?:到|至|~|～|－|-|—)\s*(?:(?:早上|上午|中午|下午|晚上|凌晨|傍晚|半夜|深夜)\s*)?(?:十一|十二|十|[一二兩三四五六七八九]|\d{1,2})\s*(?:點|時)\s*(?:半|[零〇一二兩三四五六七八九十]{1,3}|\d{1,2})?\s*(?:分)?",
         " ", text,
@@ -855,11 +890,14 @@ def _draft_title(message: str) -> Optional[str]:
                 text = text.replace(value[:-1], " ")
     if place:
         text = text.replace(place, " ")
-    text = re.sub(r"有沒有|是不是|會不會|要不要|能不能|可不可以|為什麼|什麼|幾點|要去|前往|到|去|在|的|嗎|呢|[？?！!，。]", " ", text)
+    text = re.sub(r"有沒有|是不是|會不會|要不要|能不能|可不可以|為什麼|什麼|幾點|要去|前往|到|去|在|嗎|呢|[？?！!，。]", " ", text)
+    text = re.sub(r"(?<!\S)的(?=\s|$)", " ", text)
     text = re.sub(r"(^|\s)要(?=\S)", r"\1", text)
     text = re.sub(r"^[\s「『\"']*(?:我|我們)[\s「『\"']*", "", text)
     text = text.strip(" \t\r\n「」『』\"'，。！？!?：:")
     title = _text(text) or None
+    if report_preface and title and title.startswith("報告 "):
+        title = title.removeprefix("報告 ")
     if title and len(title.replace(" ", "")) <= 1:
         return None
     return title
@@ -1041,7 +1079,24 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
     assistant_name = " ".join(str(payload.get("assistant_name") or "").split())[:24] or "小藍"
     now = _client_now(payload.get("client_now"))
     existing_draft = dict(payload.get("draft_event") or payload.get("pending_card") or {})
-    intent = _infer_intent(message, payload.get("intent_hint"), now, bool(existing_draft))
+    intent_hint = payload.get("intent_hint")
+    intent = None
+    tag_suffix = EVENT_TAG_SUFFIX.search(message)
+    if tag_suffix:
+        event_message = message[:tag_suffix.start()].rstrip()
+        if not event_message:
+            response = _base_response("GENERAL_CHAT", message, payload.get("draft_id"))
+            response.update({
+                "assistant_name": assistant_name,
+                "reply": "請在 App 或 LINE 的行程確認流程設定標籤。",
+                "_skip_gemini": True,
+            })
+            return response
+        event_intent = _infer_intent(event_message, intent_hint, now, bool(existing_draft))
+        if event_intent in {"CREATE_EVENT", "UPDATE_EVENT"}:
+            message = event_message
+            intent = event_intent
+    intent = intent or _infer_intent(message, intent_hint, now, bool(existing_draft))
     draft_id = payload.get("draft_id") or (f"draft-{uuid.uuid4().hex}" if intent == "CREATE_EVENT" else None)
     response = _base_response(intent, message, draft_id)
     response["assistant_name"] = assistant_name
@@ -1136,8 +1191,7 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
         # Device location is weather context, not event data. Only an existing
         # draft or a place explicitly stated by the user may populate a draft.
-        preferred_city = existing.get("city")
-        location = _location(message, preferred_city)
+        location = _location(message)
         location_source = "message" if any(location.get(key) for key in ["city", "district", "location"]) else None
         explicit_location = _explicit_location_name(message)
         title = _draft_title(message)
@@ -1152,6 +1206,7 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
                 or period_only
                 or location.get("city")
                 or location.get("location")
+                or message.replace("台", "臺") in DISTRICT_CITIES
                 or payload.get("intent_hint") == "CREATE_EVENT"
             )
         ):
@@ -1163,6 +1218,10 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
         elif existing and not dates and not times and not _activity(message) and not any(period in message for period in TIME_PERIODS) and _is_draft_followup(message, now):
             location["location"] = message
             location_source = "message"
+        elif not location["location"]:
+            district_names = set(DISTRICT_NAMES.findall(message.replace("台", "臺")))
+            if len(district_names) == 1:
+                location["location"] = next(iter(district_names))
         activity_location = str(location.get("location") or "")
         location_wording = bool(
             activity_location
@@ -1184,6 +1243,14 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
             # treat 牙醫 as a place when the sentence explicitly says 去/在牙醫.
             location["location"] = None
             location_source = None
+        if location["location"]:
+            # A new place replaces the old administrative area, even when it is unknown.
+            city, district = _draft_location_admin(location["location"])
+            location_source = "message"
+        else:
+            city, district = existing.get("city"), existing.get("district")
+            if not city and existing.get("location"):
+                city, district = _draft_location_admin(existing["location"])
         existing_start = existing.get("start_time")
         if times and not time_needs_clarification:
             start_time = times[0][1]
@@ -1213,8 +1280,8 @@ def build_chat_v2_response(payload: Dict[str, Any]) -> Dict[str, Any]:
             "end_time": end_time,
             "all_day": all_day,
             "is_reminder": is_reminder,
-            "city": location["city"] if location["city"] is not None else existing.get("city"),
-            "district": location["district"] if location["city"] is not None else existing.get("district"),
+            "city": city,
+            "district": district,
             "location": location["location"] if location["location"] is not None else existing.get("location"),
             "location_source": location_source or existing.get("location_source"),
         }

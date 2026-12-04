@@ -1685,6 +1685,7 @@ async def parse_chat_with_gemini(user_id: str, message: str, fallback: Dict[str,
         "action_type 只能是 ADD_EVENT、UPDATE_EVENT、DELETE_EVENT、WEATHER_QUERY、DISASTER_GUIDE、GAME_START、CLARIFY、NONE。不要輸出 CREATE_EVENT 或 EVENT_SYNCED，CREATE_EVENT 由後端建立 DB 後產生。\n"
         "若 ADD_EVENT，請填 event_title、event_start、event_end、event_city、event_district、event_location。時間必須是 Asia/Taipei 的 ISO8601，例如 2026-07-25T09:00:00+08:00。\n"
         "event_title 只能根據本次 message 擷取；除非本次 message 只是補 slot，否則不要沿用 pending_event 的舊標題。\n"
+        "句尾的「標籤是…」「標籤為…」「標籤：…」是標籤備註，不得寫入 event_title 或 event_location，也不要建立標籤。\n"
         "若缺少新增行程必填 slot，請輸出 CLARIFY，並填 missing_slots 與 clarify_slot。\n"
         "若使用者語句包含「去/到/前往 + 活動或地點」，即使缺時間或缺地點，也要回 CLARIFY，不要回 NONE。\n"
         "若 fallback_json 已經判斷 ADD_EVENT、CLARIFY、DELETE_EVENT、WEATHER_QUERY、DISASTER_GUIDE 或 GAME_START，除非明顯錯誤，請沿用該 action_type。\n"

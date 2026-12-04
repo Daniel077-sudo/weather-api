@@ -23,7 +23,9 @@ When signals overlap, classify by the user's requested action in this order: `DE
 - `今晚11點` means `23:00`. When the resolved end time is earlier than the start time, the draft includes the following calendar day as `end_date` unless an end date was already specified (e.g. `今晚11點到凌晨1點值班`).
 - Merge follow-ups into `draft_event`; fields not mentioned in the new message remain unchanged.
 - Never copy `current_location` into an event draft. Preserve any user-stated place even when its city is unknown; if the user states no place, return null location fields.
+- Resolve a draft location to a city or county only when its name or shorthand is unambiguous, or when its full district name uniquely identifies it. Replacing a location clears stale city/district values. This does not change weather-query location resolution.
 - Location is optional for every event and is never included in `missing_fields`. A confirmation card may display `未指定地點`.
+- Trailing tag notes such as `標籤是旅遊` or `標籤為打工` are excluded from event draft parsing. The App and LINE still own tag creation and linking; no tag fields are added to the chat contract.
 - Do not guess the city for private, generic, or chain locations such as `我家`, `學校`, `新光三越`, or `全聯`; retain supplied text in `location`. A city without a district remains city-only and never receives an invented default district in the draft.
 - Preserve complete station and landmark names such as `臺南火車站`, `臺北車站`, `高鐵臺中站`, `捷運西門站`, `板橋站`, and `臺北101/世貿站`; do not shorten them to a city or generic `火車站`/`車站` category.
 - Dates and weekdays are resolved only from `client_now`. A plain weekday is the nearest occurrence including today, `下週五` belongs to the following Monday-Sunday week, and a weekend begins on Saturday.

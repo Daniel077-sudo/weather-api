@@ -474,7 +474,7 @@
         "draft_event": {
           "date": "2026-09-24",
           "start_time": "15:00",
-          "city": "臺南市",
+          "city": null,
           "location": "成大"
         }
       }
@@ -991,7 +991,7 @@
           "date": "2026-11-24",
           "start_time": "15:00",
           "end_time": "17:00",
-          "city": "臺南市",
+          "city": null,
           "location": "成大"
         }
       }

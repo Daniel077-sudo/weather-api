@@ -747,6 +747,56 @@ class ChatContractV2Tests(unittest.TestCase):
         self.assertEqual(result["draft_event"]["title"], "開會")
         self.assertEqual(result["draft_event"]["location"], "臺南大學")
 
+    def test_report_as_a_preface_does_not_split_the_activity_title(self):
+        for message, title in [
+            ("12/18報告13:30分上研究所的課", "上研究所的課"),
+            ("報告，12月18日 13:30 分上研究所的課", "上研究所的課"),
+            ("12/18 13:30分上研究所的課", "上研究所的課"),
+            ("12/18報告13:30分", "報告"),
+            ("12/18報告13:30分在臺南火車站", "報告"),
+        ]:
+            with self.subTest(message=message):
+                result = build_chat_v2_response({"message": message, "client_now": "2026-12-04T10:00:00+08:00"})
+                self.assertEqual(result["intent"], "CREATE_EVENT")
+                self.assertEqual(result["draft_event"]["title"], title)
+                self.assertEqual(result["draft_event"]["date"], "2026-12-18")
+                self.assertEqual(result["draft_event"]["start_time"], "13:30")
+
+    def test_draft_city_uses_only_unambiguous_location_names(self):
+        now = "2026-12-04T10:00:00+08:00"
+        cases = [
+            ("台南晶英酒店", "臺南市", None),
+            ("花蓮文化中心", "花蓮縣", None),
+            ("台南東區", "臺南市", "東區"),
+            ("中西區", "臺南市", "中西區"),
+            ("板橋區", "新北市", "板橋區"),
+            ("東區", None, None),
+            ("大安區", None, None),
+            ("新竹", None, None),
+            ("新竹竹北市", "新竹縣", "竹北市"),
+            ("晶英酒店", None, None),
+        ]
+        for place, city, district in cases:
+            for message, existing in [
+                (f"明天開會，地點在{place}", None),
+                ("改到四點", {"title": "開會", "date": "2026-12-05", "location": place}),
+            ]:
+                with self.subTest(message=message, place=place):
+                    result = build_chat_v2_response({
+                        "message": message, "client_now": now, "draft_event": existing,
+                        "current_location": "高雄市左營區",
+                    })
+                    draft = result["draft_event"]
+                    self.assertEqual((draft["location"], draft["city"], draft["district"]), (place, city, district))
+
+        existing = {"title": "開會", "date": "2026-12-05", "location": "臺北市大安區", "city": "臺北市", "district": "大安區"}
+        for place, city, district in [("東區", None, None), ("中西區", "臺南市", "中西區")]:
+            with self.subTest(place=place):
+                result = build_chat_v2_response({"message": place, "client_now": now, "draft_event": existing})
+                draft = result["draft_event"]
+                self.assertEqual(draft["title"], "開會")
+                self.assertEqual((draft["location"], draft["city"], draft["district"]), (place, city, district))
+
     def test_pending_card_location_follow_up_is_merged_without_fake_success(self):
         result = build_chat_v2_response({
             "message": "臺南東區",
@@ -788,7 +838,7 @@ class ChatContractV2Tests(unittest.TestCase):
         now = "2026-11-23T10:00:00+08:00"
         cases = [
             ("12/15下午三點到三點十五拍🎓學士團體照", "CREATE_EVENT", {"date": "2026-12-15", "start_time": "15:00", "end_time": "15:15"}, []),
-            ("明天下午三點到五點去成大開會", "CREATE_EVENT", {"title": "開會", "date": "2026-11-24", "start_time": "15:00", "end_time": "17:00", "city": "臺南市", "location": "成大"}, []),
+            ("明天下午三點到五點去成大開會", "CREATE_EVENT", {"title": "開會", "date": "2026-11-24", "start_time": "15:00", "end_time": "17:00", "city": None, "location": "成大"}, []),
             ("2點到晚上10點半上班", "CREATE_EVENT", {"title": "上班", "start_time": "14:00", "end_time": "22:30"}, []),
             ("上午十一點到下午一點吃飯", "CREATE_EVENT", {"title": "吃飯", "start_time": "11:00", "end_time": "13:00"}, []),
             ("晚上十一點到凌晨一點值班", "CREATE_EVENT", {"title": "值班", "start_time": "23:00", "end_time": "01:00"}, []),
@@ -896,6 +946,27 @@ class ChatContractV2Tests(unittest.TestCase):
         conditional = build_chat_v2_response({"message": "如果明天沒下雨就去爬山", "client_now": now})
         self.assertEqual(conditional["intent"], "EVENT_WEATHER")
         self.assertEqual(conditional["entities"]["activity"], "爬山")
+
+    def test_event_tag_notes_do_not_change_title_location_or_intent(self):
+        now = "2026-12-03T10:00:00+08:00"
+        for message, suffix in [
+            ("12月4號中午9:30到晚上六點在台南晶英酒店救生", "標籤為打工"),
+            ("下禮拜六去杉林溪", "，標籤是旅遊"),
+            ("明天下午三點在臺南火車站開會", "，標籤：『取消提醒』"),
+            ("明天下午三點開會，地點在新光三越", "，標籤為打工"),
+        ]:
+            with self.subTest(message=message, suffix=suffix):
+                baseline = build_chat_v2_response({"message": message, "client_now": now})
+                result = build_chat_v2_response({"message": message + suffix, "client_now": now})
+                self.assertEqual(result["intent"], "CREATE_EVENT")
+                self.assertEqual(result["draft_event"], baseline["draft_event"])
+                self.assertNotIn("標籤", result["draft_event"]["title"])
+
+        bulk_update = build_chat_v2_response({"message": "所有上班的標籤都改成打工", "client_now": now})
+        self.assertEqual(bulk_update["intent"], "UPDATE_EVENT")
+        tag_only = build_chat_v2_response({"message": "標籤是旅遊", "client_now": now})
+        self.assertEqual(tag_only["intent"], "GENERAL_CHAT")
+        self.assertIsNone(tag_only["draft_event"])
 
     def test_tonight_clock_and_overnight_end_date(self):
         for message, start, end, end_date in [
